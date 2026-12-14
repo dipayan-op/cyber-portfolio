@@ -1,32 +1,33 @@
 import type { Metadata } from "next";
-import { Plus_Jakarta_Sans, Inter, JetBrains_Mono } from "next/font/google";
+import { Big_Shoulders, Familjen_Grotesk, IBM_Plex_Mono } from "next/font/google";
+import { portfolioData } from "@/src/data/portfolioData";
+import { CustomCursor } from "./components/CustomCursor";
+import { SmoothScroll } from "./components/SmoothScroll";
 import "./globals.css";
 
-const plusJakartaSans = Plus_Jakarta_Sans({
+const bigShoulders = Big_Shoulders({
   subsets: ["latin"],
   variable: "--font-display",
   display: "swap",
-  weight: ["600", "700", "800"],
 });
 
-const inter = Inter({
+const familjenGrotesk = Familjen_Grotesk({
   subsets: ["latin"],
-  variable: "--font-sans",
+  style: ["normal", "italic"],
+  variable: "--font-body",
   display: "swap",
-  weight: ["400", "500", "600"],
 });
 
-const jetbrainsMono = JetBrains_Mono({
+const ibmPlexMono = IBM_Plex_Mono({
   subsets: ["latin"],
+  weight: ["400", "500"],
   variable: "--font-mono",
   display: "swap",
-  weight: ["400", "500"],
 });
 
 export const metadata: Metadata = {
-  title: "Dipayan Ghosh | Cybersecurity Specialist",
-  description:
-    "Cybersecurity portfolio showcasing OSINT, penetration testing, vulnerability assessment, and digital intelligence expertise.",
+  title: portfolioData.siteMeta.pageTitle,
+  description: portfolioData.siteMeta.pageDescription,
 };
 
 export default function RootLayout({
@@ -37,9 +38,14 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${plusJakartaSans.variable} ${inter.variable} ${jetbrainsMono.variable}`}
+      className={`${bigShoulders.variable} ${familjenGrotesk.variable} ${ibmPlexMono.variable}`}
     >
-      <body className="font-sans antialiased">{children}</body>
+      <body className="bg-[#09090A] text-[#ECEAE4] font-sans antialiased">
+        <SmoothScroll>
+          <CustomCursor />
+          {children}
+        </SmoothScroll>
+      </body>
     </html>
   );
 }
