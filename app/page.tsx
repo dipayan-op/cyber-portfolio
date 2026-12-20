@@ -15,7 +15,7 @@ import {
 import { ProjectIndex } from "./components/ProjectIndex";
 
 export default function Home() {
-  const { siteMeta, navItems, hero, about, work, products, process, experience, quotes, brands, contact } =
+  const { siteMeta, navItems, hero, about, tools, work, products, process, experience, quotes, brands, contact } =
     portfolioData;
 
   const [istTime, setIstTime] = useState("00:00:00 IST");
@@ -220,7 +220,7 @@ export default function Home() {
       </AnimatePresence>
 
       <main id="content">
-        {/* 1 & 2. UNIFIED #SEQ STAGE: HERO PORTRAIT -> LENIS SCROLL MORPH -> SCAN -> 3-LAYER SPLIT -> ABOUT */}
+        {/* 1 & 2. UNIFIED #SEQ STAGE: HERO PORTRAIT -> MORPH -> 2D SCAN -> PORTRAIT SHRINK -> TOOLS CLUSTER */}
         <HeroAboutSection
           srHeading={hero.srHeading}
           dotLines={hero.dotLines}
@@ -233,9 +233,8 @@ export default function Home() {
           kickerNum={about.kickerNum}
           kickerLabel={about.kickerLabel}
           statementWords={about.statementWords}
-          phases={about.phases}
           hudLabels={about.hudLabels}
-          stats={about.stats}
+          tools={tools}
         />
 
         {/* 3. SELECTED WORK INDEX */}

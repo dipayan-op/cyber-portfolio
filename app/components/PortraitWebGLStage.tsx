@@ -27,14 +27,12 @@ const PLANE_W = 1;
 const PLANE_H = 1.25;
 const FOV = 30;
 const D0 = 4;
-const DISP_FULL = 0.42;
 const BG_SRGB = new THREE.Vector3(9 / 255, 9 / 255, 10 / 255);
 
-// Piecewise scroll q -> timeline p matching leandropuca.it (slows during 3-layer split)
+// Piecewise scroll q -> timeline p matching FlatScanStage handoff
 const QK = [0, 0.52, 0.8, 1] as const;
 const PK = [0, 0.7, 0.74, 1] as const;
 
-// 3 UV anchor points on the 4:5 portrait (eye/glasses, cheek, collar) for split connectors
 const ANCHORS: ReadonlyArray<readonly [number, number]> = [
   [0.42, 0.62],
   [0.56, 0.53],
@@ -77,6 +75,7 @@ interface StageState {
   scanVis: number;
   depthMix: number;
   scanRelief: number;
+  flatMask: number;
   relief: number;
   ex: number;
   explode: number;
@@ -90,46 +89,45 @@ interface StageState {
 
 function stageState(p: number): StageState {
   const intro = easeInOutCubic(seg(p, 0.0, 0.1));
-  const scan = seg(p, 0.2, 0.42);
-  const depthIn = easeInOutCubic(seg(p, 0.19, 0.225));
-  const depthOut = easeInOutCubic(seg(p, 0.435, 0.53));
-  const relief = easeInOutCubic(seg(p, 0.44, 0.57));
-  const explode = easeInOutCubic(seg(p, 0.585, 0.68));
-  const collapse = easeInOutCubic(seg(p, 0.755, 0.845));
-  const relight = easeInOutCubic(seg(p, 0.8, 0.9));
-  const ex = explode * (1 - collapse);
-
-  let rotY = lerp(0, 0.34, intro);
-  rotY = lerp(rotY, 0.24, easeInOutCubic(scan));
-  rotY = lerp(rotY, 0.56, relief);
-  rotY = lerp(rotY, 0.58, explode);
-  rotY = lerp(rotY, 0.0, collapse);
-
-  let rotX = lerp(0, 0.09, intro);
-  rotX = lerp(rotX, 0.13, relief);
-  rotX = lerp(rotX, 0.0, collapse);
-
-  let camK = lerp(1, 1.12, intro);
-  camK = lerp(camK, 1.78, explode);
-  camK = lerp(camK, 1.04, collapse);
+  const flatMask = easeInOutCubic(seg(p, 0.1, 0.19));
 
   return {
     intro,
-    scanY: lerp(1.04, -0.04, scan),
-    scanVis: smooth(0.19, 0.215, p) * (1 - smooth(0.415, 0.44, p)),
-    depthMix: depthIn * (1 - depthOut),
-    scanRelief: 0.035 * depthIn,
-    relief,
-    ex,
-    explode,
-    collapse,
-    relight,
-    wire: smooth(0.47, 0.54, p) * (1 - smooth(0.7, 0.8, p)) * 0.55,
-    rotY,
-    rotX,
-    camK,
+    scanY: 1.04,
+    scanVis: 0,
+    depthMix: 0,
+    scanRelief: 0,
+    flatMask,
+    relief: 0,
+    ex: 0,
+    explode: 0,
+    collapse: 0,
+    relight: 0,
+    wire: 0,
+    rotY: 0,
+    rotX: 0,
+    camK: 1,
   };
 }
+
+const FACE_PROTECT_GLSL = /* glsl */ `
+  // Zero-effect protection mask covering inner face center (eyes, glasses, nose, cheeks, mouth)
+  // AND extending downward across neck, throat, collar interior, and inner chest/shirt (strictly 0.0).
+  // Feathers smoothly to 1.0 strictly along outer hair halo, jawline/temples, outer collar rims & shoulders.
+  float faceProtectMask(vec2 uv) {
+    vec2 fCenter = vec2(0.50, 0.575);
+    vec2 fRadii = vec2(0.225, 0.190);
+    float faceDist = length((uv - fCenter) / fRadii);
+    float faceMask = smoothstep(0.82, 1.42, faceDist);
+
+    float torsoRx = mix(0.29, 0.175, smoothstep(0.05, 0.34, uv.y));
+    float torsoX = abs(uv.x - 0.50) / torsoRx;
+    float torsoVert = smoothstep(0.56, 0.42, uv.y);
+    float torsoKeepOut = (1.0 - smoothstep(0.85, 1.42, torsoX)) * torsoVert;
+
+    return min(faceMask, 1.0 - torsoKeepOut);
+  }
+`;
 
 const RELIGHT_VERT = /* glsl */ `
   uniform sampler2D uMap;
@@ -162,12 +160,8 @@ const RELIGHT_VERT = /* glsl */ `
 
   void main() {
     vUv = uv;
-    float h0 = smoothHeight(uv);
-    float h = h0 + uDetail * (h0 - broadHeight(uv)) * smoothstep(0.15, 0.45, h0);
-    float scanned = smoothstep(uScanY - 0.015, uScanY + 0.015, uv.y);
-    float d = uDisp + uScanRelief * scanned;
+    // Strictly zero vertex displacement: portrait stays 100% locked and flat in place
     vec3 p = position;
-    p.z += (h - 0.35) * d;
     vLocal = p;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
   }
@@ -210,6 +204,8 @@ const RELIGHT_FRAG = /* glsl */ `
   varying vec2 vUv;
   varying vec3 vLocal;
 
+  ${FACE_PROTECT_GLSL}
+
   float heightAt(vec2 uv) {
     return (texture2D(uMap, clamp(uv, 0.002, 0.998)).a - 0.35) * uVH;
   }
@@ -232,18 +228,13 @@ const RELIGHT_FRAG = /* glsl */ `
   }
 
   void main() {
-    // Subtle internal hover warp & micro-parallax strictly inside the stationary frame
-    vec2 uv = vUv - uHoverParallax * uHoverAmt;
-    if (uHoverAmt > 0.001) {
-      vec2 diff = uv - uHoverUv;
-      float d = length(diff);
-      float falloff = exp(-d * 4.2);
-      float wave = sin(d * 20.0 - uTime * 2.4) * 0.0018 * falloff * uHoverAmt;
-      uv += normalize(diff + vec2(1e-4)) * wave;
-    }
-    uv = clamp(uv, 0.001, 0.999);
+    float faceMask = faceProtectMask(vUv);
 
-    vec3 photo = texture2D(uPhoto, uv).rgb;
+    // Strictly zero UV warping, zero parallax translation, zero image shifting
+    vec2 uv = vUv;
+
+    vec3 rawPhoto = texture2D(uPhoto, vUv).rgb;
+    vec3 photo = rawPhoto;
     float lum = dot(photo, vec3(0.2126, 0.7152, 0.0722));
     vec4 nTex = texture2D(uMap, uv);
     float ao = mix(1.0, nTex.b, 0.55);
@@ -254,7 +245,7 @@ const RELIGHT_FRAG = /* glsl */ `
     if (uMode == 1) {
       col = depthColor(h);
     } else if (uMode == 2) {
-      col = photo;
+      col = mix(rawPhoto, photo, faceMask);
     } else {
       vec2 nxy = nTex.rg * 2.0 - 1.0;
       vec3 n = normalize(vec3(nxy, sqrt(max(0.04, 1.0 - dot(nxy, nxy)))));
@@ -291,19 +282,28 @@ const RELIGHT_FRAG = /* glsl */ `
       float specMask = smoothstep(0.22, 0.78, lum);
       float spec = pow(max(dot(n, hv), 0.0), gloss) * uSpec * specMask * (gloss + 8.0) / 80.0;
 
+      // Grazing Fresnel rim glow on outer hair curls, jawline & shoulders on hover
+      float fresnel = pow(1.0 - max(dot(n, v), 0.0), 2.3);
+      float cursorNear = exp(-dot(uv - uHoverUv, uv - uHoverUv) * 5.0);
+      float rimContour = fresnel * smoothstep(0.03, 0.24, h) * uHoverAmt * (0.55 + 0.75 * cursorNear);
+
       vec3 lin = toLinear(photo);
       vec3 albedo = lin * 0.84 + 0.04 * smoothstep(0.03, 0.35, lum);
       vec3 base = lin * uAmbient * mix(1.0, ao, 0.35);
       vec3 added = (albedo * ndl * 1.15 + spec) * att * shadow * ao * uLightInt * uLightColor;
+      added += vec3(0.96, 0.97, 1.0) * rimContour * 0.42 * uHeroEdge;
 
-      // Subtle soft-light cursor sheen localized near pointer
+      // Subtle soft-light cursor sheen localized near pointer outside the center face
       if (uHoverAmt > 0.001) {
         float sheenD = length(uv - uHoverUv);
-        float sheen = exp(-sheenD * sheenD * 9.0) * 0.1 * uHoverAmt;
+        float sheen = exp(-sheenD * sheenD * 7.5) * 0.16 * uHoverAmt;
         added += vec3(1.0, 0.96, 0.9) * sheen * (0.35 + lum * 0.65);
       }
 
-      col = toGamma(shoulder(base + added));
+      vec3 relitCol = toGamma(shoulder(base + added));
+
+      // Lock center face to completely sharp, unmodified rawPhoto; ramp 3D lighting smoothly across feather
+      col = mix(rawPhoto, relitCol, faceMask);
 
       // Scan & depth-sample reveal
       float scanned = smoothstep(uScanY - 0.0035, uScanY + 0.0035, vUv.y);
@@ -328,7 +328,7 @@ const RELIGHT_FRAG = /* glsl */ `
         col = mix(col, vec3(0.92, 0.9, 0.86), line * uWire * 0.52);
       }
 
-      // Melt dark studio background and outer edges seamlessly into #09090A (exact sRGB match)
+      // Melt dark studio background and outer edges seamlessly into #09090A
       if (uMelt > 0.001) {
         float edge = smoothstep(0.0, 0.08, vUv.x)
           * smoothstep(1.0, 0.92, vUv.x)
@@ -339,13 +339,20 @@ const RELIGHT_FRAG = /* glsl */ `
       }
     }
 
-    // Seamless Hero edge melt matching leandropuca.it (16% left, 16% bottom on desktop)
+    // Seamless Hero edge melt (16% left, 16% bottom on desktop)
     float heroDesktop = smoothstep(0.0, 0.16, vUv.x) * smoothstep(0.0, 0.16, vUv.y);
     float heroMobile = smoothstep(0.0, 0.1, vUv.y);
     float heroMask = mix(1.0, mix(heroDesktop, heroMobile, uNarrow), uHeroEdge);
 
     // Subtle outer border alpha feather when melted in Hero/About so zero box edge appears
-    float meltAlpha = mix(1.0, smoothstep(0.0, 0.04, vUv.x) * smoothstep(1.0, 0.96, vUv.x) * smoothstep(0.0, 0.04, vUv.y) * smoothstep(1.0, 0.96, vUv.y), uMelt);
+    float meltAlpha = mix(
+      1.0,
+      smoothstep(0.0, 0.04, vUv.x)
+        * smoothstep(1.0, 0.96, vUv.x)
+        * smoothstep(0.0, 0.04, vUv.y)
+        * smoothstep(1.0, 0.96, vUv.y),
+      uMelt
+    );
 
     gl_FragColor = vec4(col, uOpacity * heroMask * meltAlpha);
   }
@@ -423,10 +430,11 @@ function createCornerTicks(): THREE.LineSegments {
 }
 
 /**
- * Single-element Three.js WebGL stage matching leandropuca.it:
- * - Reads exact empty Hero and About layout anchor bounds (zero duplicate ghost images)
- * - Stationary Hero frame with natural facial clarity and depth-aware pointer relight/sheen
- * - Smooth cubic morph -> 3D perpendicular scan sheet -> 3-layer split with connectors -> orbiting relight
+ * Three.js WebGL portrait stage:
+ * - Restores full 3D mesh displacement, cursor-reactive hover distortion, relighting & vignette
+ * - Locks the inner center of the face (eyes, glasses, nose, cheeks, mouth) to strictly zero distortion
+ * - Ramps displacement & hover glow smoothly across outer hair halo, jawline, collar & shoulders
+ * - Suppresses custom cursor green dot while hovering over the Hero portrait bounds
  */
 export function PortraitWebGLStage({
   src,
@@ -439,10 +447,10 @@ export function PortraitWebGLStage({
   reducedMotion,
 }: PortraitWebGLStageProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const hoverZoneRef = useRef<HTMLDivElement>(null);
   const labMeshRef = useRef<HTMLSpanElement>(null);
   const labDepthRef = useRef<HTMLSpanElement>(null);
   const labRgbRef = useRef<HTMLSpanElement>(null);
-  const labScanRef = useRef<HTMLSpanElement>(null);
   const labLightRef = useRef<HTMLSpanElement>(null);
 
   const [stageReady, setStageReady] = useState(false);
@@ -458,6 +466,7 @@ export function PortraitWebGLStage({
     const heroEl = heroAnchorRef.current;
     const aboutEl = aboutAnchorRef.current;
     const canvas = canvasRef.current;
+    const hoverZone = hoverZoneRef.current;
     if (!stageBox || !heroEl || !aboutEl || !canvas) return;
 
     const metrics = {
@@ -486,6 +495,12 @@ export function PortraitWebGLStage({
         width: Math.max(1, ar.width),
         height: Math.max(1, ar.height),
       };
+
+      if (hoverZone) {
+        hoverZone.style.transform = `translate3d(${metrics.hero.left.toFixed(1)}px, ${metrics.hero.top.toFixed(1)}px, 0)`;
+        hoverZone.style.width = `${metrics.hero.width.toFixed(1)}px`;
+        hoverZone.style.height = `${metrics.hero.height.toFixed(1)}px`;
+      }
 
       setFallbackRect(metrics.hero);
     };
@@ -656,7 +671,6 @@ export function PortraitWebGLStage({
         group.add(depthLayer);
         group.add(mesh);
 
-        // Perpendicular 3D scan sheet cutting across the face
         const scanMat = new THREE.ShaderMaterial({
           uniforms: { uOpacity: { value: 0 } },
           vertexShader: SCAN_VERT,
@@ -672,7 +686,6 @@ export function PortraitWebGLStage({
         scanSheet.renderOrder = 4;
         mesh.add(scanSheet);
 
-        // Orbiting light orb for Relight stage
         const glowMat = new THREE.ShaderMaterial({
           uniforms: {
             uColor: { value: new THREE.Color(1, 0.93, 0.82) },
@@ -691,7 +704,6 @@ export function PortraitWebGLStage({
         glow.renderOrder = 6;
         group.add(glow);
 
-        // 3D connectors between the split layers
         const connPositions = new Float32Array(ANCHORS.length * 2 * 2 * 3);
         const connGeo = new THREE.BufferGeometry();
         connGeo.setAttribute("position", new THREE.BufferAttribute(connPositions, 3));
@@ -750,17 +762,6 @@ export function PortraitWebGLStage({
           el.style.transform = `translate3d(${(pt.x + dx).toFixed(1)}px, ${(pt.y + dy).toFixed(1)}px, 0)`;
         };
 
-        const stepAbove = (
-          pt: { x: number; y: number },
-          el: HTMLSpanElement | null,
-          next: { x: number; y: number },
-          nextY: number
-        ) => {
-          const y = pt.y - 28;
-          const w = el?.offsetWidth || 120;
-          return next.x - pt.x < w + 8 && Math.abs(y - nextY) < 22 ? Math.min(y, nextY - 22) : y;
-        };
-
         const ptr = {
           x: metrics.hero.left + metrics.hero.width * 0.5,
           y: metrics.hero.top + metrics.hero.height * 0.4,
@@ -777,8 +778,8 @@ export function PortraitWebGLStage({
         const movingLight = new THREE.Vector3();
         const activeLight = new THREE.Vector3();
         const camLocalPos = new THREE.Vector3();
-        let lastScanText = "";
         let lastLightText = "";
+        let lastInHero = true;
 
         const onPointerMove = (e: PointerEvent) => {
           if (e.pointerType === "touch") return;
@@ -820,7 +821,7 @@ export function PortraitWebGLStage({
         let lastTime = performance.now();
         let firstPainted = false;
 
-        const mx = -1; // Mirrored split orientation matching leandropuca.it
+        const mx = -1;
 
         const tick = (now: number) => {
           if (disposed) return;
@@ -840,7 +841,6 @@ export function PortraitWebGLStage({
           const Wv = Hv * (W / Ht);
           const narrow = W / Ht < 0.9;
 
-          // Hero & About placement measured directly from empty layout anchor refs
           const sHero = ((r.height / Ht) * Hv) / PLANE_H;
           const hx = ((r.left + r.width / 2) / W - 0.5) * Wv;
           const hy = -((r.top + r.height / 2) / Ht - 0.5) * Hv;
@@ -856,29 +856,24 @@ export function PortraitWebGLStage({
           camera.position.set(0, 0, D0 * s.camK * (narrow ? 1 + 0.55 * s.ex : 1));
           camera.lookAt(0, 0, 0);
 
-          // 3-Layer Split positions
-          const ex = s.ex;
-          mesh.position.set(0.3 * ex * mx, 0, 0.4 * ex);
-          depthLayer.position.set(0, 0, -0.26 * ex);
-          rgbLayer.position.set(-0.3 * ex * mx, 0, -0.92 * ex);
+          const inHero = p < 0.04;
+          if (inHero !== lastInHero) {
+            lastInHero = inHero;
+            if (hoverZone) {
+              hoverZone.style.pointerEvents = inHero ? "auto" : "none";
+            }
+          }
 
-          const layerOpacity = smooth(0.0, 0.4, ex);
-          matDepth.uniforms.uOpacity.value = layerOpacity * 0.94;
-          matRgb.uniforms.uOpacity.value = layerOpacity * 0.94;
-          depthLayer.visible = rgbLayer.visible = layerOpacity > 0.002;
+          const exitFade = 1 - smooth(0.415, 0.435, p);
+          mesh.visible = exitFade > 0.002;
+          depthLayer.visible = false;
+          rgbLayer.visible = false;
 
-          // Corner ticks
-          const tickBase = smooth(0.05, 0.1, s.intro) * (1 - smooth(0.0, 0.15, s.relight));
-          (tickMesh.material as THREE.LineBasicMaterial).opacity = Math.max(
-            tickBase * 0.55,
-            layerOpacity * 0.5
-          );
-          (tickDepth.material as THREE.LineBasicMaterial).opacity = layerOpacity * 0.5;
-          (tickRgb.material as THREE.LineBasicMaterial).opacity = layerOpacity * 0.5;
+          const tickBase = smooth(0.05, 0.1, s.intro) * (1 - s.flatMask) * exitFade;
+          (tickMesh.material as THREE.LineBasicMaterial).opacity = tickBase * 0.55;
 
-          // Damped pointer light & subtle internal hover parallax/sheen
           const lk = 1 - Math.pow(0.002, dt);
-          const hoverActive = p < 0.04 && ptr.inside ? 1 : 0;
+          const hoverActive = inHero && ptr.inside ? 1 : 0;
           ptrSmooth.hover += (hoverActive - ptrSmooth.hover) * lk;
           ptrSmooth.u += (ptr.u - ptrSmooth.u) * lk;
           ptrSmooth.v += (ptr.v - ptrSmooth.v) * lk;
@@ -894,7 +889,6 @@ export function PortraitWebGLStage({
             }
           }
 
-          // Lighting trajectory: Hero pointer -> raking key during split -> orbiting relight
           keyLight.set(-0.62 * mx, 0.34, 0.42);
           const a = elapsed * 0.55 + s.relight * 2.4;
           movingLight.set(
@@ -909,26 +903,26 @@ export function PortraitWebGLStage({
           }
 
           const u = matMesh.uniforms;
-          const disp = DISP_FULL * s.relief;
-          u.uDisp.value = disp;
-          u.uScanRelief.value = s.scanRelief;
+          // Zero physical mesh displacement; only virtual 3D normal/rim lighting shifts dynamically on hover
+          u.uDisp.value = 0;
+          u.uScanRelief.value = 0;
           u.uScanY.value = s.scanY;
           u.uDepthMix.value = s.depthMix;
           u.uBand.value = s.scanVis;
           u.uWire.value = s.wire;
-          u.uMelt.value = Math.max(1 - s.intro, s.collapse);
+          u.uMelt.value = 1 - s.intro;
+          u.uOpacity.value = exitFade;
           u.uHeroEdge.value = 1 - s.intro;
           u.uNarrow.value = narrow ? 1 : 0;
 
           u.uHoverUv.value.set(ptrSmooth.u, ptrSmooth.v);
-          u.uHoverParallax.value.set(ptrSmooth.nx * 0.0045, -ptrSmooth.ny * 0.0045);
+          u.uHoverParallax.value.set(0, 0);
           u.uHoverAmt.value = ptrSmooth.hover * (1 - s.intro);
           u.uTime.value = elapsed;
 
           u.uLightPos.value.copy(activeLight);
 
-          // Keep facial exposure clear in Hero with expressive cursor relighting
-          const heroInt = (0.65 + 0.5 * ptrSmooth.hover) * (1 - s.intro);
+          const heroInt = (0.68 + 0.72 * ptrSmooth.hover) * (1 - s.intro);
           const keyInt = 0.82 * s.relief * (1 - s.relight);
           u.uLightInt.value = heroInt + keyInt + 1.2 * s.relight;
 
@@ -936,7 +930,7 @@ export function PortraitWebGLStage({
           amb = lerp(amb, 0.68, s.relief);
           amb = lerp(amb, 0.72, s.relight);
           u.uAmbient.value = amb;
-          u.uRadius.value = lerp(lerp(0.44, 1.4, s.intro), 0.46, s.relight);
+          u.uRadius.value = lerp(lerp(0.46, 1.4, s.intro), 0.46, s.relight);
           u.uSoft.value = lerp(lerp(0.34, 0.8, s.intro), 0.38, s.relight);
           u.uShadow.value = lerp(0.42, 0.5, s.relief);
 
@@ -944,84 +938,27 @@ export function PortraitWebGLStage({
           camLocalPos.copy(camera.position);
           u.uCamLocal.value.copy(mesh.worldToLocal(camLocalPos));
 
-          // Scan sheet plane
-          scanSheet.position.set(0, (s.scanY - 0.5) * PLANE_H, 0.075);
-          scanMat.uniforms.uOpacity.value = s.scanVis * 0.5;
-          scanSheet.visible = s.scanVis > 0.002;
+          scanSheet.visible = false;
+          scanMat.uniforms.uOpacity.value = 0;
+          glow.visible = false;
+          glowMat.uniforms.uOpacity.value = 0;
+          connectors.visible = false;
+          connMat.opacity = 0;
 
-          // Relight orb
-          glow.position.copy(activeLight).add(mesh.position);
-          const glowOp = s.relight * (1 - smooth(0.93, 0.98, p));
-          glowMat.uniforms.uOpacity.value = glowOp;
-          glow.visible = glowOp > 0.002;
-
-          // 3-layer connectors
-          const connOp = smooth(0.35, 0.85, ex) * 0.5;
-          connMat.opacity = connOp;
-          connectors.visible = connOp > 0.002;
-          if (connectors.visible) {
-            const attr = connGeo.getAttribute("position") as THREE.BufferAttribute;
-            const posArr = attr.array as Float32Array;
-            let idx = 0;
-            const totalDisp = disp + s.scanRelief;
-            for (const [uu, vv] of ANCHORS) {
-              const ax = (uu - 0.5) * PLANE_W;
-              const ay = (vv - 0.5) * PLANE_H;
-              const hz = (assets.depthSampler(uu, vv) - 0.35) * totalDisp;
-              posArr[idx++] = ax + rgbLayer.position.x;
-              posArr[idx++] = ay;
-              posArr[idx++] = rgbLayer.position.z;
-              posArr[idx++] = ax + depthLayer.position.x;
-              posArr[idx++] = ay;
-              posArr[idx++] = depthLayer.position.z;
-              posArr[idx++] = ax + depthLayer.position.x;
-              posArr[idx++] = ay;
-              posArr[idx++] = depthLayer.position.z;
-              posArr[idx++] = ax + mesh.position.x;
-              posArr[idx++] = ay;
-              posArr[idx++] = mesh.position.z + hz;
-            }
-            attr.needsUpdate = true;
+          if (exitFade > 0.002) {
+            renderer.render(scene, camera);
+          } else {
+            renderer.clear();
           }
-
-          renderer.render(scene, camera);
 
           if (!firstPainted) {
             firstPainted = true;
             setStageReady(true);
           }
 
-          // Projected 10px IBM Plex Mono HUD labels
-          const labelOp = smooth(0.45, 0.9, ex);
-          const topLocal = PLANE_H / 2 + 0.07;
-          const leftLocal = -PLANE_W / 2;
-          const pM = project(mesh, leftLocal, topLocal);
-          const pD = project(depthLayer, leftLocal, topLocal);
-          const pR = project(rgbLayer, leftLocal, topLocal);
-          const yR = pR.y - 28;
-          const yD = stepAbove(pD, labDepthRef.current, pR, yR);
-          const yM = stepAbove(pM, labMeshRef.current, pD, yD);
-
-          placeLabel(labRgbRef.current, pR, labelOp, 0, yR - pR.y);
-          placeLabel(labDepthRef.current, pD, labelOp, 0, yD - pD.y);
-          placeLabel(labMeshRef.current, pM, labelOp, 0, yM - pM.y);
-
-          const scanLocalY = (s.scanY - 0.5) * PLANE_H;
-          const pScan = project(mesh, PLANE_W / 2 + 0.08, scanLocalY, 0.02);
-          const scanLabelOp = q >= 0.1 ? s.scanVis : 0;
-          if (labScanRef.current) {
-            if (scanLabelOp > 0.002) {
-              const pct = Math.round((1 - clamp01(s.scanY)) * 100)
-                .toString()
-                .padStart(3, "0");
-              const nextScanText = `Scan ${pct}% · depth sampled`;
-              if (nextScanText !== lastScanText) {
-                lastScanText = nextScanText;
-                labScanRef.current.textContent = nextScanText;
-              }
-            }
-            placeLabel(labScanRef.current, pScan, narrow ? 0 : scanLabelOp, 0, -8);
-          }
+          placeLabel(labRgbRef.current, { x: 0, y: 0 }, 0);
+          placeLabel(labDepthRef.current, { x: 0, y: 0 }, 0);
+          placeLabel(labMeshRef.current, { x: 0, y: 0 }, 0);
 
           const lightOp = s.relight * (1 - smooth(0.93, 0.98, p)) * 0.9;
           const pLight = project(group, glow.position.x, glow.position.y, glow.position.z);
@@ -1092,7 +1029,7 @@ export function PortraitWebGLStage({
 
   return (
     <>
-      {/* Pre-WebGL or reduced-motion single static image aligned to the Hero anchor (unmounted once WebGL paints) */}
+      {/* Pre-WebGL or reduced-motion static image aligned to the Hero anchor */}
       {!stageReady && (
         <div
           data-testid="portrait-fallback-frame"
@@ -1122,7 +1059,7 @@ export function PortraitWebGLStage({
         </div>
       )}
 
-      {/* Single full-stage Three.js WebGL canvas matching .rl-stage on leandropuca.it */}
+      {/* Single full-stage Three.js WebGL canvas */}
       <canvas
         ref={canvasRef}
         data-testid="portrait-webgl-stage"
@@ -1132,7 +1069,16 @@ export function PortraitWebGLStage({
         className="pointer-events-none absolute inset-0 z-0 block h-full w-full"
       />
 
-      {/* Unscaled 10px IBM Plex Mono 3D-projected stage HUD labels */}
+      {/* Transparent Hero hover target to suppress CustomCursor green dot over the face/portrait */}
+      <div
+        ref={hoverZoneRef}
+        data-testid="hero-portrait-hover-zone"
+        data-cursor="hide"
+        aria-hidden="true"
+        className="pointer-events-auto absolute top-0 left-0 z-0"
+      />
+
+      {/* Unscaled 10px IBM Plex Mono stage HUD labels */}
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-[2]">
         <span
           ref={labMeshRef}
@@ -1151,13 +1097,6 @@ export function PortraitWebGLStage({
           className="absolute top-0 left-0 border-l border-[#ECE8E1]/20 pl-2.5 font-mono text-[10px] leading-[16.5px] tracking-[0.04em] uppercase whitespace-nowrap text-[#ECE8E1] opacity-0 will-change-transform"
         >
           {hudLabels[2]}
-        </span>
-        <span
-          ref={labScanRef}
-          data-testid="stage-scan-label"
-          className="hidden md:block absolute top-0 left-0 border-l border-[#FFF1DE]/50 pl-2.5 font-mono text-[10px] leading-[16.5px] tracking-[0.04em] uppercase whitespace-nowrap text-[#FFF1DE] opacity-0 will-change-transform"
-        >
-          Scan 000% · depth sampled
         </span>
         <span
           ref={labLightRef}

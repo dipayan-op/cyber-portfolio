@@ -2,10 +2,21 @@
 
 import { useReducedMotion, useScroll } from "framer-motion";
 import Image from "next/image";
-import { useEffect, useLayoutEffect, useRef } from "react";
-import type { AboutPhase, AboutWord, StatItem, TaglineSegment } from "@/src/data/portfolioData";
+import { type ReactNode, useEffect, useRef } from "react";
+import type { AboutWord, TaglineSegment, ToolItem } from "@/src/data/portfolioData";
+import { FlatScanStage } from "./FlatScanStage";
 import { SplitTextReveal, WordReveal } from "./KineticText";
 import { PortraitWebGLStage } from "./PortraitWebGLStage";
+import { ToolsClusterSection } from "./ToolsClusterSection";
+
+export interface ToolsStageConfig {
+  kickerNum: string;
+  kickerLabel: string;
+  title: string;
+  hudTag?: string;
+  subtitle: string;
+  items: readonly ToolItem[];
+}
 
 export interface HeroAboutSectionProps {
   srHeading: string;
@@ -19,9 +30,12 @@ export interface HeroAboutSectionProps {
   kickerNum: string;
   kickerLabel: string;
   statementWords: readonly AboutWord[];
-  phases: readonly AboutPhase[];
   hudLabels: readonly [string, string, string];
-  stats: readonly StatItem[];
+  tools: ToolsStageConfig;
+  onScanEnter?: () => void;
+  onScanProgress?: (progress: number) => void;
+  onScanExit?: () => void;
+  scanStageSlot?: ReactNode;
 }
 
 interface DotParticle {
@@ -35,14 +49,6 @@ interface DotParticle {
   r: number;
   s: number;
 }
-
-const PHASE_WINDOWS: ReadonlyArray<readonly [number, number, number, number]> = [
-  [0.45, 0.49, 0.55, 0.57],
-  [0.57, 0.61, 0.66, 0.68],
-  [0.68, 0.72, 0.78, 0.8],
-];
-
-const PHI = 1.618;
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
@@ -77,11 +83,10 @@ function applyClipReveal(el: HTMLElement | null, tin: number, tout: number, dist
 }
 
 /**
- * Unified #seq sticky stage matching leandropuca.it:
- * - Empty heroAnchorRef & aboutAnchorRef layout anchors (no duplicate ghost image)
- * - Single Three.js WebGL portrait stage synced 60fps with Lenis
- * - Interactive dot-matrix name canvas (#dots) with #D4FF3F cursor displacement
- * - Sequential clip-path Bio, Phases, and golden-ratio flanking Stats
+ * Unified #seq sticky stage:
+ * - Hero portrait + interactive dot-matrix name canvas (#dots)
+ * - Hero-to-About cubic morph -> Flat 2D Scan with dual-layer grayscale reveal
+ * - Direct transition from grayscale portrait (scale 1 -> 0.2, opacity 1 -> 0) into Tools I Work With
  */
 export function HeroAboutSection({
   srHeading,
@@ -95,9 +100,12 @@ export function HeroAboutSection({
   kickerNum,
   kickerLabel,
   statementWords,
-  phases,
   hudLabels,
-  stats,
+  tools,
+  onScanEnter,
+  onScanProgress,
+  onScanExit,
+  scanStageSlot,
 }: HeroAboutSectionProps) {
   const prefersReducedMotion = Boolean(useReducedMotion());
   const seqRef = useRef<HTMLDivElement>(null);
@@ -110,67 +118,12 @@ export function HeroAboutSection({
   const heroMetaRef = useRef<HTMLDivElement>(null);
   const bioRef = useRef<HTMLDivElement>(null);
   const wordRefs = useRef<(HTMLSpanElement | null)[]>([]);
-  const phaseRefs = useRef<(HTMLElement | null)[]>([]);
-  const statsContainerRef = useRef<HTMLDivElement>(null);
-  const statRefs = useRef<(HTMLDivElement | null)[]>([]);
 
   const scrollProgressRef = useRef(0);
   const { scrollYProgress } = useScroll({
     target: seqRef,
     offset: ["start start", "end end"],
   });
-
-  // Golden-ratio desktop flanking columns around the centered 4:5 About portrait
-  useLayoutEffect(() => {
-    if (prefersReducedMotion) return;
-
-    const layoutFlankingStats = () => {
-      const stage = stageBoxRef.current;
-      const sb = statsContainerRef.current;
-      if (!stage || !sb) return;
-
-      const W = stage.clientWidth;
-      const Ht = stage.clientHeight;
-      if (!W || !Ht) return;
-
-      if (W / Ht < 0.9 || W <= 760) {
-        sb.style.gridTemplateColumns = "";
-        sb.style.left = "";
-        sb.style.right = "";
-        return;
-      }
-
-      sb.style.gridTemplateColumns = "";
-      sb.style.left = "";
-      sb.style.right = "";
-
-      const pw = (0.8 * 0.65 * Ht) / 1.04;
-      const wb = Math.ceil(
-        Math.max(
-          180,
-          ...statRefs.current.map((el) => (el ? el.offsetWidth : 0))
-        )
-      );
-      const room = (W - pw) / 2 - wb;
-      const G = Math.min(pw / PHI, (room * PHI) / (1 + PHI));
-      const M = Math.max(20, room - G);
-
-      sb.style.gridTemplateColumns = `${wb}px ${wb}px`;
-      sb.style.left = `${Math.round(M)}px`;
-      sb.style.right = `${Math.round(M)}px`;
-    };
-
-    layoutFlankingStats();
-    document.fonts?.ready.then(layoutFlankingStats);
-
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(layoutFlankingStats) : null;
-    if (ro && stageBoxRef.current) ro.observe(stageBoxRef.current);
-    window.addEventListener("resize", layoutFlankingStats, { passive: true });
-    return () => {
-      ro?.disconnect();
-      window.removeEventListener("resize", layoutFlankingStats);
-    };
-  }, [prefersReducedMotion]);
 
   // Interactive 2D dot-matrix Hero name canvas matching #dots on leandropuca.it
   useEffect(() => {
@@ -284,7 +237,6 @@ export function HeroAboutSection({
       const R = W < 760 ? 60 : 130;
       const R2 = R * R;
 
-      // Single batched path for all dots (1 Skia draw call instead of thousands)
       ctx.fillStyle = "#ECEAE4";
       ctx.beginPath();
       let settledCount = 0;
@@ -354,7 +306,7 @@ export function HeroAboutSection({
     };
 
     const unsubDotsScroll = scrollYProgress.on("change", (rawQ) => {
-      if (rawQ < 0.05) wakeDots();
+      if (rawQ * 0.425 < 0.05) wakeDots();
     });
 
     let ro: ResizeObserver | undefined;
@@ -417,14 +369,14 @@ export function HeroAboutSection({
     };
   }, [dotLines, prefersReducedMotion, scrollYProgress]);
 
-  // DOM text choreography synced directly with scrollYProgress
+  // DOM text choreography synced directly with scrollYProgress (scaled 0..0.425 across 525svh)
   useEffect(() => {
     if (prefersReducedMotion) return;
 
     let lastLitCount = -1;
 
     const updateDOM = (rawQ: number) => {
-      const q = clamp01(rawQ);
+      const q = clamp01(rawQ) * 0.425;
       scrollProgressRef.current = q;
 
       // Hero bottom meta exit (q: 0.00 -> 0.04)
@@ -441,18 +393,18 @@ export function HeroAboutSection({
         }
       }
 
-      // 1) About Bio & word-by-word illumination (q: 0.04 -> 0.36)
-      const bioVisible = q >= 0.035 && q <= 0.37;
+      // About Bio & word-by-word illumination (q: 0.04 -> 0.335, clears right into Tools burst)
+      const bioVisible = q >= 0.035 && q <= 0.34;
       if (bioRef.current) {
         bioRef.current.style.visibility = bioVisible ? "visible" : "hidden";
         bioRef.current.style.opacity = bioVisible ? "1" : "0";
       }
       if (bioVisible) {
         const bioIn = seg(q, 0.04, 0.09);
-        const bioOut = seg(q, 0.31, 0.36);
+        const bioOut = seg(q, 0.295, 0.335);
         applyClipReveal(bioRef.current, bioIn, bioOut, 34);
 
-        const litCount = Math.round(seg(q, 0.15, 0.3) * statementWords.length);
+        const litCount = Math.round(seg(q, 0.15, 0.285) * statementWords.length);
         if (litCount !== lastLitCount) {
           lastLitCount = litCount;
           for (let i = 0; i < statementWords.length; i++) {
@@ -463,46 +415,11 @@ export function HeroAboutSection({
           }
         }
       }
-
-      // 2) Sequential Phases (q: 0.45 -> 0.80)
-      for (let idx = 0; idx < PHASE_WINDOWS.length; idx++) {
-        const [a0, a1, b0, b1] = PHASE_WINDOWS[idx];
-        const phEl = phaseRefs.current[idx];
-        if (!phEl) continue;
-        const visiblePhase = q >= a0 && q <= b1 + 0.01;
-        phEl.style.visibility = visiblePhase ? "visible" : "hidden";
-        phEl.setAttribute("aria-hidden", q < a0 || q > b1 ? "true" : "false");
-        if (!visiblePhase) continue;
-
-        const children = phEl.children;
-        for (let j = 0; j < children.length; j++) {
-          const offset = j * 0.006;
-          const tin = seg(q, a0 + offset, a1 + offset);
-          const tout = seg(q, b0 + offset * 0.5, b1 + offset * 0.5);
-          applyClipReveal(children[j] as HTMLElement, tin, tout, 21);
-        }
-      }
-
-      // 3) Flanking Stats (q: 0.92 -> 0.98)
-      const statsVisible = q >= 0.92;
-      if (statsContainerRef.current) {
-        statsContainerRef.current.style.opacity = statsVisible ? "1" : "0";
-      }
-      for (let i = 0; i < stats.length; i++) {
-        const stEl = statRefs.current[i];
-        if (!stEl) continue;
-        stEl.style.visibility = statsVisible ? "visible" : "hidden";
-        stEl.style.opacity = statsVisible ? "1" : "0";
-        if (!statsVisible) continue;
-        const offset = i * 0.008;
-        const tin = seg(q, 0.92 + offset, 0.96 + offset);
-        applyClipReveal(stEl, tin, 0, 21);
-      }
     };
 
     updateDOM(scrollYProgress.get());
     return scrollYProgress.on("change", updateDOM);
-  }, [prefersReducedMotion, scrollYProgress, statementWords, stats.length]);
+  }, [prefersReducedMotion, scrollYProgress, statementWords]);
 
   if (prefersReducedMotion) {
     return (
@@ -551,35 +468,30 @@ export function HeroAboutSection({
             words={[...statementWords]}
             className="max-w-3xl font-sans text-[clamp(24px,2.4vw,34px)] leading-[1.15] tracking-[-0.02em]"
           />
-          <div className="my-10 grid gap-8 md:grid-cols-3">
-            {phases.map((phase) => (
-              <article key={phase.id}>
-                <h3 className="mb-3 font-sans text-[28px] text-[#ECEAE4]">{phase.title}</h3>
-                <p className="mb-3 text-[15px] text-[#8B8B90]">{phase.description}</p>
-                <p className="font-mono text-[12px] uppercase text-[#8B8B90]">{phase.skills}</p>
-              </article>
-            ))}
-          </div>
-          <div className="grid grid-cols-2 gap-6 md:grid-cols-4">
-            {stats.map((stat) => (
-              <div key={stat.label}>
-                <div className="font-display text-[56px] font-black leading-[0.88] uppercase text-[#ECEAE4]">
-                  {stat.value}
-                  {stat.sup && (
-                    <sup className="ml-1 align-super text-[0.42em] text-[#D4FF3F]">{stat.sup}</sup>
-                  )}
-                </div>
-                <div className="mt-2 text-[15px] text-[#8B8B90]">{stat.label}</div>
-              </div>
-            ))}
-          </div>
         </section>
+
+        <div id="tools">
+          <ToolsClusterSection
+            kickerNum={tools.kickerNum}
+            kickerLabel={tools.kickerLabel}
+            title={tools.title}
+            hudTag={tools.hudTag}
+            subtitle={tools.subtitle}
+            tools={tools.items}
+            portraitSrc={portraitSrc}
+            portraitAlt={portraitAlt}
+            reducedMotion
+          />
+        </div>
       </div>
     );
   }
 
   return (
-    <div id="seq" ref={seqRef} className="relative h-[1100svh] bg-[#09090A]">
+    <div id="seq" ref={seqRef} className="relative h-[525svh] bg-[#09090A]">
+      {/* Scroll anchor landing directly on the settled Tools I Work With cluster */}
+      <div id="tools" aria-hidden="true" className="pointer-events-none absolute top-[82%] left-0 h-px w-px" />
+
       <div
         ref={stageBoxRef}
         className="sticky top-0 z-[10] h-[100svh] min-h-[640px] w-full overflow-hidden"
@@ -611,7 +523,7 @@ export function HeroAboutSection({
           className="pointer-events-none absolute top-[38%] left-1/2 aspect-[4/5] h-[42svh] max-h-[380px] w-auto -translate-x-1/2 -translate-y-1/2 md:top-[calc(50%+1.5svh)] md:h-[65svh] md:max-h-none"
         />
 
-        {/* 3) Single Three.js WebGL portrait stage (relight, morph, 3D scan sheet, 3-layer split, orbiting relight) */}
+        {/* 3) Single Three.js WebGL portrait stage (Hero relight, Hero-to-About morph) */}
         <PortraitWebGLStage
           src={portraitSrc}
           alt={portraitAlt}
@@ -621,6 +533,35 @@ export function HeroAboutSection({
           scrollProgressRef={scrollProgressRef}
           hudLabels={hudLabels}
           reducedMotion={prefersReducedMotion}
+        />
+
+        {/* 3b) Completely flat 2D scan stage with dual-layer grayscale reveal */}
+        <FlatScanStage
+          src={portraitSrc}
+          alt={portraitAlt}
+          stageBoxRef={stageBoxRef}
+          anchorRef={aboutAnchorRef}
+          scrollProgressRef={scrollProgressRef}
+          onScanEnter={onScanEnter}
+          onScanProgress={onScanProgress}
+          onScanExit={onScanExit}
+        >
+          {scanStageSlot}
+        </FlatScanStage>
+
+        {/* 3c) Direct Portrait -> Magnetic Tool Icon Cluster right after Scan ends */}
+        <ToolsClusterSection
+          kickerNum={tools.kickerNum}
+          kickerLabel={tools.kickerLabel}
+          title={tools.title}
+          hudTag={tools.hudTag}
+          subtitle={tools.subtitle}
+          tools={tools.items}
+          portraitSrc={portraitSrc}
+          portraitAlt={portraitAlt}
+          stageBoxRef={stageBoxRef}
+          portraitAnchorRef={aboutAnchorRef}
+          scrollProgressRef={scrollProgressRef}
         />
 
         {/* 4) Interactive 2D Dot-Matrix Hero Name Canvas */}
@@ -665,7 +606,7 @@ export function HeroAboutSection({
           </div>
         </div>
 
-        {/* 6) About Overlay: Bio -> Discovery/Assessment/Defense Phases -> Golden-Ratio Flanking Stats */}
+        {/* 6) About Bio Overlay */}
         <section
           id="about"
           aria-labelledby="ab-h"
@@ -699,69 +640,6 @@ export function HeroAboutSection({
                 </span>
               ))}
             </p>
-          </div>
-
-          <div
-            data-testid="discovery-phases"
-            className="absolute inset-x-[var(--pad)] bottom-[var(--pb)] md:inset-x-auto md:left-[var(--pad)] md:w-[calc(var(--cw)*4+72px)]"
-          >
-            {phases.map((phase, idx) => (
-              <article
-                key={phase.id}
-                id={phase.id}
-                ref={(el) => {
-                  phaseRefs.current[idx] = el;
-                }}
-                style={{ visibility: "hidden" }}
-                aria-hidden="true"
-                className="absolute bottom-0 left-0 w-full"
-              >
-                <h3 className="mb-5 font-sans text-[clamp(27.5px,3.09vw,44.5px)] font-normal leading-[1.1] tracking-[-0.02em] text-[#ECEAE4] will-change-[clip-path,transform] md:mb-[34px]">
-                  {phase.title}
-                </h3>
-                <p className="mb-3 max-w-[40ch] text-[15px] leading-[1.47] text-[#ECEAE4] will-change-[clip-path,transform] md:mb-[21px] md:text-[17px] md:leading-[1.5]">
-                  {phase.description}
-                </p>
-                <p className="max-w-[40ch] font-sans text-[12px] leading-[1.62] tracking-[0.08em] uppercase text-[#8B8B90] will-change-[clip-path,transform] md:text-[13px]">
-                  {phase.skills}
-                </p>
-              </article>
-            ))}
-          </div>
-
-          <div
-            ref={statsContainerRef}
-            data-testid="about-flanking-stats"
-            style={{ opacity: 0 }}
-            className="absolute inset-x-[var(--pad)] bottom-[var(--pb)] grid grid-cols-2 gap-x-6 gap-y-[34px] md:inset-x-auto md:top-[calc(50%+1.5svh)] md:bottom-auto md:-translate-y-1/2 md:grid-flow-col md:grid-rows-2 md:justify-between md:gap-x-0 md:gap-y-[89px]"
-          >
-            {stats.map((stat, idx) => {
-              const isRight = idx >= 2;
-              return (
-                <div
-                  key={stat.label}
-                  ref={(el) => {
-                    statRefs.current[idx] = el;
-                  }}
-                  style={{ visibility: "hidden", opacity: 0, clipPath: "inset(0% 0px 100% 0px)" }}
-                  className={`${isRight ? "md:text-right" : "text-left"} will-change-[clip-path,transform]`}
-                >
-                  <div className="whitespace-nowrap font-display text-[56px] font-black leading-[0.84] uppercase text-[#ECEAE4] md:text-[clamp(72px,8.09vw,116.5px)]">
-                    {stat.value}
-                    {stat.sup && (
-                      <sup className="ml-1 align-top text-[0.4em] text-[#D4FF3F]">{stat.sup}</sup>
-                    )}
-                  </div>
-                  <div
-                    className={`mt-2 max-w-[17ch] text-[19.32px] leading-[1.25] text-[#ECEAE4] md:mt-[21px] md:max-w-[16ch] md:text-[calc(clamp(72px,8.09vw,116.5px)*0.302)] ${
-                      isRight ? "md:ml-auto" : ""
-                    }`}
-                  >
-                    {stat.label}
-                  </div>
-                </div>
-              );
-            })}
           </div>
         </section>
       </div>

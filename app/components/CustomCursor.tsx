@@ -43,6 +43,7 @@ export function CustomCursor() {
     getFinePointerServerSnapshot
   );
   const [moved, setMoved] = useState(false);
+  const [cursorHidden, setCursorHidden] = useState(false);
   const [cursorText, setCursorText] = useState<string | null>(null);
 
   const rawX = useMotionValue(-100);
@@ -55,11 +56,15 @@ export function CustomCursor() {
   useEffect(() => {
     if (prefersReducedMotion || !isFinePointer) return;
 
-    const resolveTargetLabel = (el: EventTarget | null) => {
-      if (!(el instanceof Element)) return null;
+    const resolveTargetState = (el: EventTarget | null) => {
+      if (!(el instanceof Element)) return { label: null, hide: false };
       const hit = el.closest<HTMLElement>("[data-cursor]");
-      if (!hit) return null;
-      return hit.dataset.cursorLabel || (hit.dataset.cursor === "read" ? "Read" : null);
+      if (!hit) return { label: null, hide: false };
+      if (hit.dataset.cursor === "hide") return { label: null, hide: true };
+      return {
+        label: hit.dataset.cursorLabel || (hit.dataset.cursor === "read" ? "Read" : null),
+        hide: false,
+      };
     };
 
     const handlePointerMove = (e: PointerEvent) => {
@@ -67,7 +72,9 @@ export function CustomCursor() {
       rawX.set(e.clientX);
       rawY.set(e.clientY);
       setMoved(true);
-      setCursorText(resolveTargetLabel(e.target));
+      const next = resolveTargetState(e.target);
+      setCursorHidden(next.hide);
+      setCursorText(next.label);
     };
 
     const handleScroll = () => {
@@ -76,11 +83,14 @@ export function CustomCursor() {
         lastPointer.current.x,
         lastPointer.current.y
       );
-      setCursorText(resolveTargetLabel(underPointer));
+      const next = resolveTargetState(underPointer);
+      setCursorHidden(next.hide);
+      setCursorText(next.label);
     };
 
     const handleMouseLeave = () => {
       setMoved(false);
+      setCursorHidden(false);
       setCursorText(null);
     };
 
@@ -112,7 +122,7 @@ export function CustomCursor() {
         height: 88,
       }}
       animate={{
-        opacity: moved ? 1 : 0,
+        opacity: moved && !cursorHidden ? 1 : 0,
         scale: isBig ? 1 : 12 / 88,
         backgroundColor: isBig ? "#09090A" : "#D4FF3F",
         color: isBig ? "#D4FF3F" : "#09090A",
