@@ -270,18 +270,13 @@ export default function Home() {
           <div className="plist flex flex-wrap items-baseline gap-x-5 gap-y-2 font-display text-[clamp(56px,10.4vw,176px)] font-black leading-[0.88] tracking-[-0.005em] uppercase">
             {products.items.map((item, idx) => (
               <Fragment key={item.name}>
-                <a
-                  href={item.href}
-                  target={item.href.startsWith("http") ? "_blank" : undefined}
-                  rel={item.href.startsWith("http") ? "noopener noreferrer" : undefined}
-                  className="plist-item inline-flex items-start"
-                >
+                <span className="plist-item inline-flex cursor-default items-start">
                   <span>{item.name}</span>
                   <sup className="ml-1.5 mt-2 font-sans text-[14px] font-normal tracking-normal normal-case md:text-[16px]">
                     {item.domain}
-                    {item.tld && <span className="opacity-70">{item.tld}</span>} ↗
+                    {item.tld && <span className="opacity-70">{item.tld}</span>}
                   </sup>
-                </a>
+                </span>
                 {idx < products.items.length - 1 && (
                   <span aria-hidden="true" className="text-[#3A3A3F]">
                     /

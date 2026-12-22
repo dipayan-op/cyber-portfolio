@@ -106,7 +106,7 @@ function buildGlowSprites(): HTMLCanvasElement[] {
 }
 
 const PARTICLE_POOL_MAX = 180;
-const MAX_CONSTELLATION_EDGES = 30;
+const MAX_CONSTELLATION_EDGES = 38;
 const PORTRAIT_FILAMENT_COUNT = 4;
 
 function clamp01(v: number): number {
@@ -142,6 +142,7 @@ const BALANCED_HOME_OFFSETS: Record<string, readonly [number, number]> = {
   wireshark: [138, 170],
   linux: [12, 172],
   docker: [-132, 150],
+  splunk: [-192, 82],
   python: [-96, 66],
   metasploit: [-168, -32],
   git: [-114, -140],
